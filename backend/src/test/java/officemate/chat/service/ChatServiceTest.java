@@ -1,6 +1,9 @@
 package officemate.chat.service;
 
 import java.util.List;
+import java.time.LocalDate;
+import officemate.notice.dto.NoticeResponse;
+import officemate.notice.service.NoticeService;
 import java.math.BigDecimal;
 import java.util.Map;
 import officemate.chat.tool.LeaveTools;
@@ -71,7 +74,7 @@ class ChatServiceTest {
                         "휴가", "미사용 연차는 2일까지 이월 가능하다.", 0.91)));
         when(model.call(any(Prompt.class))).thenReturn(new ChatResponse(List.of(
                 new Generation(new AssistantMessage("{\"kind\":\"rule\",\"ids\":[1],\"answer\":\"2일까지 이월할 수 있습니다.\"}")))));
-        assertThat(service.ask("user:1", question)).isEqualTo("2일까지 이월할 수 있습니다.\n근거: 휴가.txt");
+        assertThat(service.ask("user:1", question)).isEqualTo("2일까지 이월할 수 있습니다.");
     }
 
     @Test
@@ -101,7 +104,7 @@ class ChatServiceTest {
                 new Generation(new AssistantMessage("{\"kind\":\"rule\",\"ids\":[2],\"answer\":\"C실입니다.\"}")))),
                 new ChatResponse(List.of(new Generation(new AssistantMessage("{\"kind\":\"chat\",\"ids\":[],\"answer\":\"10명이 회의하려면?\"}")))));
 
-        assertThat(service.ask("user:1", question)).isEqualTo("C실입니다.\n근거: 규정.txt 제1조 (정원)");
+        assertThat(service.ask("user:1", question)).isEqualTo("C실입니다.");
         service.ask("user:1", "내가 한 질문은?");
         var prompts = ArgumentCaptor.forClass(Prompt.class);
         verify(model, times(2)).call(prompts.capture());
@@ -114,7 +117,7 @@ class ChatServiceTest {
         memory.add("user:1", new SystemMessage("내부 지침"));
         assertThat(service.history("user:1")).containsExactly(
                 new ChatHistoryMessage("user", question),
-                new ChatHistoryMessage("assistant", "C실입니다.\n근거: 규정.txt 제1조 (정원)"),
+                new ChatHistoryMessage("assistant", "C실입니다."),
                 new ChatHistoryMessage("user", "내가 한 질문은?"),
                 new ChatHistoryMessage("assistant", "10명이 회의하려면?"));
         assertThat(service.history("user:2")).isEmpty();
@@ -168,7 +171,7 @@ class ChatServiceTest {
                 new MeetingRoomTools(null));
         String question = "회의실 예약 규정 알려줘";
         when(search.search(question, RegulationCategory.MEETING_ROOM)).thenReturn(List.of(passage("최대 2시간", 0.9)));
-        String answer = "최대 2시간입니다.\n근거: 규정.txt";
+        String answer = "최대 2시간입니다.";
         when(model.call(any(Prompt.class))).thenReturn(new ChatResponse(List.of(
                 new Generation(new AssistantMessage("{\"kind\":\"rule\",\"ids\":[1],\"answer\":\"최대 2시간입니다.\"}")))));
         assertThat(service.ask("user:1", "  " + question)).isEqualTo(answer);
@@ -230,11 +233,11 @@ class ChatServiceTest {
     }
 
     @Test
-    void resolvesOnlySelectedArticlesAndDeduplicatesRepeatedIds() {
+    void validatesArticleIdsWithoutDisplayingSources() {
         var evidence = new RegulationEvidence(List.of(
                 passage("제1조 (정원)\n12명\n제2조 (시간)\n2시간\n제3조 (예약)\n웹에서 신청", 0.9)));
         assertThat(evidence.resolve("{\"kind\":\"rule\",\"ids\":[2,1,2],\"answer\":\"최대 2시간, 12명입니다.\"}", false).text())
-                .isEqualTo("최대 2시간, 12명입니다.\n근거: 규정.txt 제2조 (시간), 규정.txt 제1조 (정원)");
+                .isEqualTo("최대 2시간, 12명입니다.");
     }
 
     @Test
@@ -251,7 +254,7 @@ class ChatServiceTest {
                 new ChatResponse(List.of(new Generation(new AssistantMessage("{\"kind\":\"rule\",\"ids\":[4],\"answer\":\"5시간\"}")))),
                 new ChatResponse(List.of(new Generation(new AssistantMessage("{\"kind\":\"rule\",\"ids\":[1],\"answer\":\"2시간\"}")))));
         assertThat(service.ask("user:1", q)).isEqualTo(RegulationEvidence.UNKNOWN);
-        assertThat(service.ask("user:1", q)).isEqualTo("2시간\n근거: 규정.txt");
+        assertThat(service.ask("user:1", q)).isEqualTo("2시간");
         assertThat(service.history("user:1").toString()).doesNotContain("R:4", "5시간", "R:1");
         verify(model, times(2)).call(any(Prompt.class));
     }
@@ -345,6 +348,56 @@ class ChatServiceTest {
         verifyNoInteractions(search);
         verify(quota).reserve("user:1");
         assertThat(service.history("user:1")).hasSize(4);
+    }
+
+    @Test
+    void checksLiveLeaveBlocksOnEveryQuestionWithoutAssumingThePremise() {
+        var model = mock(ChatModel.class);
+        when(model.getOptions()).thenReturn(ToolCallingChatOptions.builder().build());
+        var search = mock(RegulationSearchService.class);
+        var notices = mock(NoticeService.class);
+        var service = new ChatService(ChatClient.builder(model), quota, new RegulationAnswerCache(),
+                MessageWindowChatMemory.builder().build(), search, new LeaveTools(null), new NoticeTools(notices),
+                new DepartmentTools(null, null), new MeetingRoomTools(null));
+        LocalDate date = LocalDate.of(2026, 12, 23);
+        var roomOnly = new NoticeResponse(1L, date, "회의실 점검", "", false, true);
+        var blocked = new NoticeResponse(2L, date, "종무식 안내", "", true, false);
+        when(notices.getNotices(date)).thenReturn(List.of()).thenReturn(List.of(roomOnly))
+                .thenReturn(List.of(roomOnly, blocked));
+        clearInvocations(model);
+        try {
+            SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
+                    new AuthUser(8L, Role.USER), null, List.of()));
+            String q = "2026-12-23에 연차 왜 안돼?";
+            String first = service.ask("user:8", q);
+            assertThat(first).contains("휴가 신청을 제한하는 공지가 없습니다").doesNotContain("야유회", "가능합니다");
+            assertThat(service.ask("user:8", q)).isEqualTo(first);
+            assertThat(service.ask("user:8", q)).contains("종무식 안내", "신청이 제한됩니다")
+                    .doesNotContain("회의실 점검", "근거:");
+            verify(notices, times(3)).getNotices(date);
+            verify(quota, never()).reserve(anyString());
+            verifyNoInteractions(model, search);
+            assertThat(service.history("user:8")).hasSize(6);
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
+    }
+
+    @Test
+    void resolvesSingleDatesWithoutMisreadingRangesOrInvalidDates() {
+        var notices = mock(NoticeService.class);
+        var lookup = new DirectChatLookup(null, new NoticeTools(notices), null);
+        Map<String, Object> user = Map.of(LeaveTools.USER_ID, 8L);
+        LocalDate today = LocalDate.of(2026, 12, 22);
+        for (String q : List.of("12-23에 연차 왜 안돼?", "12월 23일 반차 가능해?", "12/23 휴가 제한 있어?",
+                "내일 연차 왜 안 돼?", "2026.12.23 연차 쓸 수 있어?")) {
+            assertThat(lookup.answer(q, user, today)).as(q).startsWith("2026-12-23");
+        }
+        assertThat(lookup.answer("2월 30일 휴가 가능해?", user, today)).contains("유효한 날짜");
+        assertThat(lookup.answer("12-23~12-25 휴가 가능해?", user, today)).isNull();
+        assertThat(lookup.answer("12-23 연차랑 회의실 예약 가능해?", user, today)).isNull();
+        verify(notices, times(5)).getNotices(today.plusDays(1));
+        verifyNoMoreInteractions(notices);
     }
 
     private RegulationSearchResponse passage(String text, double score) {

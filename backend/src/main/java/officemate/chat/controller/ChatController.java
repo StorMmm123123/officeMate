@@ -38,7 +38,6 @@ public class ChatController {
             return "user:" + user.getName();
         }
 
-        // TODO(Security): @CurrentUser 도입 시 직원 PK를 사용하고 익명 대화는 제거한다.
         HttpSession session = http.getSession();
         synchronized (session) {
             String id = (String) session.getAttribute("chat.conversationId");

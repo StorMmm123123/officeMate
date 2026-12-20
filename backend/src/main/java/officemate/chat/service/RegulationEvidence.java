@@ -2,8 +2,6 @@ package officemate.chat.service;
 
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.core.JacksonException;
-import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.regex.Pattern;
 import officemate.regulation.dto.RegulationSearchResponse;
@@ -18,7 +16,7 @@ final class RegulationEvidence {
             """;
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private record Result(String kind, List<Integer> ids, String answer) {}
-    private final List<String> labels = new ArrayList<>();
+    private int sourceCount;
     private final StringBuilder context = new StringBuilder();
 
     record Answer(String text, boolean cited) {}
@@ -44,8 +42,8 @@ final class RegulationEvidence {
 
     private void add(String label, String body) {
         if (body.isBlank()) return;
-        labels.add(label);
-        context.append("[R:").append(labels.size()).append("] [").append(label)
+        sourceCount++;
+        context.append("[R:").append(sourceCount).append("] [").append(label)
                 .append("]\n").append(body.strip()).append("\n\n");
     }
 
@@ -70,11 +68,10 @@ final class RegulationEvidence {
         if (body.isEmpty() || body.contains("근거:") || body.contains(".txt") || body.contains("[R:")) return unknown;
         if (!policy && "chat".equals(result.kind()) && result.ids().isEmpty()) return new Answer(body, false);
         if (!"rule".equals(result.kind()) || result.ids().isEmpty() || body.equals(UNKNOWN)) return unknown;
-        var citations = new LinkedHashSet<String>();
+        // 근거 번호는 내부 검증과 캐시 여부 판단에만 사용한다.
         for (Integer id : result.ids()) {
-            if (id == null || id < 1 || id > labels.size()) return unknown;
-            citations.add(labels.get(id - 1));
+            if (id == null || id < 1 || id > sourceCount) return unknown;
         }
-        return new Answer(body + "\n근거: " + String.join(", ", citations), true);
+        return new Answer(body, true);
     }
 }

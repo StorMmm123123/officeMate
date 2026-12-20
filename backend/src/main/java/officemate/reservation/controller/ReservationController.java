@@ -26,7 +26,6 @@ import java.util.List;
  *
  * 요청한 사람은 JWT 필터가 넣어 준 로그인 사용자(AuthUser)로 정한다.
  * 헤더로 id 를 받지 않으므로 다른 사람인 척 예약·변경·취소할 수 없다.
- * TODO(Security): 1번의 @CurrentUser 가 생기면 @AuthenticationPrincipal 을 그것으로 바꾼다.
  */
 @RestController
 @RequestMapping("/api/reservations")

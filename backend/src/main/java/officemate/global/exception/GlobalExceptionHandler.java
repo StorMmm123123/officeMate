@@ -53,7 +53,7 @@ public class GlobalExceptionHandler {
         return toResponse(CommonErrorCode.INVALID_REQUEST_BODY);
     }
 
-    // 필수 요청 헤더 누락 (예: X-User-Id 를 빼고 보냄)
+    // 필수 요청 헤더 누락
     @ExceptionHandler(MissingRequestHeaderException.class)
     public ResponseEntity<ErrorResponse> handleMissingHeader(MissingRequestHeaderException e) {
         ErrorCode errorCode = CommonErrorCode.INVALID_INPUT;

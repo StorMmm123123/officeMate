@@ -24,7 +24,6 @@ import java.util.List;
  * /api/admin/** 는 SecurityConfig 에서 ADMIN 만 들어오게 막는다.
  * 주소 규칙이 바뀌어도 열리지 않도록 메서드에도 @PreAuthorize 를 붙이고,
  * Service 에서도 DB 의 역할을 한 번 더 확인한다.
- * TODO(Security): 1번의 @CurrentUser 가 생기면 @AuthenticationPrincipal 을 그것으로 바꾼다.
  */
 @RestController
 @RequestMapping("/api/admin/reservations")

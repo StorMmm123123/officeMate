@@ -12,7 +12,6 @@
 | repo 설정 | repo admin (팀장 또는 위임받은 1명) | 3\~7단계          |
 | 팀 합의    | 전원                         | 8단계 (협업 규칙)     |
 | 개인 준비   | 전원                         | 9\~10단계         |
-| 나중에 추가  | repo admin                 | 11단계 (CI 빌드 체크) |
 
 
 > 설정 담당은 한 명으로 정합니다. 여러 명이 동시에 설정을 바꾸면 서로 덮어씁니다.
@@ -140,7 +139,7 @@ fork 방식이 지켜지게 하는 가장 중요한 설정입니다.
 | └ Dismiss stale pull request approvals when new commits are pushed | ✅                                                            |
 | └ Require conversation resolution before merging                   | ✅                                                            |
 | └ Allowed merge methods                                            | **Squash**                                                   |
-| Require status checks to pass                                      | ✅ `pr-title` (6단계 CI가 한 번 돌고 나면 목록에 나타남). `build`는 11단계에서 추가 |
+| Require status checks to pass                                      | ✅ `pr-title` (6단계 CI가 한 번 돌고 나면 목록에 나타남). |
 
 
 맨 아래 **Create**를 누릅니다.
@@ -419,17 +418,6 @@ git push -f origin feature/12-leave-request
 - 강제 push(`-f`)는 **내 fork에만** 합니다.
 - 내 fork의 `main`에는 직접 작업하지 않습니다. 항상 `upstream/main`에서 브랜치를 만듭니다.
 - 커밋 전에 `git status`로 `.env`가 포함되지 않았는지 확인합니다.
-
----
-
-## 11단계. CI 빌드 체크 (나중에, repo admin)
-
-Spring 프로젝트가 main에 올라간 뒤에 추가합니다.
-
-1. `.github/workflows/ci.yml`을 추가합니다. `backend/`를 JDK 17로 빌드하고 테스트합니다.
-   - fork PR에서는 repo secret을 읽을 수 없습니다. **빌드와 테스트에 실제 API 키가 필요 없게** 만들어야 합니다. 테스트는 H2와 mock을 씁니다.
-   - FE가 준비되면 `frontend/` 빌드 job도 추가합니다.
-2. CI가 한 번 돈 뒤, 5단계 Ruleset의 **Require status checks**에 `build`를 추가합니다.
 
 ---
 

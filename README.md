@@ -16,8 +16,6 @@ docs/       산출물 문서
 ```
 
 ## 실행 방법
-> 공통 기반이 올라오면 채웁니다. (`.env.example`, `docker compose up -d`, 백엔드 실행)
-
 **프론트엔드** (Node 24)
 ```bash
 cd frontend

@@ -220,7 +220,6 @@ public class ReservationService {
         reservation.cancel();  // 변경 감지로 UPDATE
     }
 
-    // TODO(Security): @PreAuthorize("hasRole('ADMIN')") 가 붙으면 이 검사는 지워도 된다.
     private void validateAdmin(Long userId) {
         if (getUser(userId).getRole() != Role.ADMIN) {
             throw new BusinessException(ReservationErrorCode.ADMIN_ONLY);
