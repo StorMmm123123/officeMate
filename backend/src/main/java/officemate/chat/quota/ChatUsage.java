@@ -17,6 +17,7 @@ public final class ChatUsage implements AutoCloseable {
     private final ChatQuotaStore.Reservation reservation;
     private long embedding;
     private long chat;
+    private long observedRounds;
     private boolean missing;
 
     public ChatUsage(ChatQuotaStore store, String key) {
@@ -28,14 +29,16 @@ public final class ChatUsage implements AutoCloseable {
     public void record(ChatResponse response) {
         // ToolCallingAdvisor의 최종 usage는 여러 라운드의 합이다. 관측한 사용량과 중복 합산하지 않는다.
         int total = response == null ? 0 : response.getMetadata().getUsage().getTotalTokens();
-        chat = Math.max(chat, total);
-        if (chat == 0) missing = true;
+        long callTokens = Math.max(observedRounds, total);
+        if (callTokens == 0) missing = true;
+        chat += callTokens;
+        observedRounds = 0;
     }
 
     @Override
     public void close() {
         CURRENT.remove();
-        long actual = embedding + chat;
+        long actual = embedding + chat + observedRounds;
         store.settle(reservation, missing ? Math.max(actual, reservation.reserved()) : actual);
     }
 
@@ -67,7 +70,7 @@ public final class ChatUsage implements AutoCloseable {
                 usage.embedding += e.getResponse().getMetadata().getUsage().getTotalTokens();
             }
             if (context instanceof ChatModelObservationContext c && c.getResponse() != null) {
-                usage.chat += c.getResponse().getMetadata().getUsage().getTotalTokens();
+                usage.observedRounds += c.getResponse().getMetadata().getUsage().getTotalTokens();
             }
         }
     }

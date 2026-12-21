@@ -20,6 +20,7 @@ import org.springframework.ai.openai.OpenAiChatOptions;
 import org.springframework.ai.chat.memory.ChatMemory;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.UserMessage;
+import org.springframework.ai.chat.messages.Message;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 
@@ -58,6 +59,7 @@ public class ChatService {
 
     private final RegulationAnswerCache answers;
     private final DirectChatLookup lookup;
+    private final LeaveQuestionRouter leaveRouter;
     private final ChatClient policyClient;
     private final ChatQuotaStore quota;
     private final ChatClient chatClient;
@@ -73,6 +75,7 @@ public class ChatService {
         this.answers = answers;
         this.lookup = new DirectChatLookup(leaveTools, noticeTools, meetingRoomTools);
         this.policyClient = builder.clone().build();
+        this.leaveRouter = new LeaveQuestionRouter(policyClient, lookup);
         this.chatClient = builder
                 .defaultTools(leaveTools, noticeTools, departmentTools, meetingRoomTools)
                 .build();
@@ -125,13 +128,17 @@ public class ChatService {
         }
         RegulationEvidence.Answer answer;
         try (var usage = new ChatUsage(quota, conversationId)) {
-            answer = generate(conversationId, policy ? normalized : question, policy, toolContext, today, usage);
+            var history = chatMemory.get(conversationId);
+            String restriction = toolContext.isEmpty() ? null : leaveRouter.answer(question, today, history, usage);
+            answer = restriction == null
+                    ? generate(history, policy ? normalized : question, policy, toolContext, today, usage)
+                    : new RegulationEvidence.Answer(restriction, false);
         }
         if (policy && answer.cited()) cache.put(key, answer.text());
         return remember(conversationId, question, answer.text());
     }
 
-    private RegulationEvidence.Answer generate(String conversationId, String query, boolean policy,
+    private RegulationEvidence.Answer generate(List<Message> history, String query, boolean policy,
                                                Map<String, Object> toolContext, LocalDate today, ChatUsage usage) {
         var categories = RegulationTopic.categories(query);
         // 부서장 미지정 시 휴가 신청처럼 서로 다른 분류의 근거가 필요할 수 있다.
@@ -155,7 +162,7 @@ public class ChatService {
                 .user(query);
         // 원본 모델 응답의 임시 근거 번호는 다음 대화에 전달하지 않는다.
         if (!policy) {
-            prompt.messages(chatMemory.get(conversationId)).toolContext(toolContext);
+            prompt.messages(history).toolContext(toolContext);
         }
         var response = prompt.call().chatResponse();
         usage.record(response);

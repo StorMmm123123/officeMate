@@ -134,8 +134,8 @@ class ChatServiceTest {
         verifyNoInteractions(leave);
         var model = mock(ChatModel.class);
         when(model.getOptions()).thenReturn(ToolCallingChatOptions.builder().build());
-        when(model.call(any(Prompt.class))).thenReturn(new ChatResponse(List.of(
-                new Generation(new AssistantMessage("조회")))));
+        when(model.call(any(Prompt.class))).thenReturn(
+                route("OTHER", ""), new ChatResponse(List.of(new Generation(new AssistantMessage("조회")))));
         var service = new ChatService(ChatClient.builder(model), quota, new RegulationAnswerCache(), MessageWindowChatMemory.builder().build(),
                 mock(RegulationSearchService.class), tools, new NoticeTools(null), new DepartmentTools(null, null),
                 new MeetingRoomTools(mock(ReservationService.class)));
@@ -147,7 +147,7 @@ class ChatServiceTest {
             SecurityContextHolder.clearContext();
         }
         var prompt = ArgumentCaptor.forClass(Prompt.class);
-        verify(model).call(prompt.capture());
+        verify(model, times(2)).call(prompt.capture());
         var options = (ToolCallingChatOptions) prompt.getValue().getOptions();
         assertThat(options.getToolCallbacks()).extracting(t -> t.getToolDefinition().name())
                 .contains("getNotices", "getDepartmentContact", "searchEmployees", "getMyRemainingLeave",
@@ -364,6 +364,7 @@ class ChatServiceTest {
         var blocked = new NoticeResponse(2L, date, "종무식 안내", "", true, false);
         when(notices.getNotices(date)).thenReturn(List.of()).thenReturn(List.of(roomOnly))
                 .thenReturn(List.of(roomOnly, blocked));
+        when(model.call(any(Prompt.class))).thenReturn(route("LEAVE_DAY", "2026-12-23"));
         clearInvocations(model);
         try {
             SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
@@ -371,12 +372,16 @@ class ChatServiceTest {
             String q = "2026-12-23에 연차 왜 안돼?";
             String first = service.ask("user:8", q);
             assertThat(first).contains("휴가 신청을 제한하는 공지가 없습니다").doesNotContain("야유회", "가능합니다");
-            assertThat(service.ask("user:8", q)).isEqualTo(first);
+            assertThat(service.ask("user:8", "나 그날 쉬어도 돼?")).isEqualTo(first);
             assertThat(service.ask("user:8", q)).contains("종무식 안내", "신청이 제한됩니다")
                     .doesNotContain("회의실 점검", "근거:");
             verify(notices, times(3)).getNotices(date);
-            verify(quota, never()).reserve(anyString());
-            verifyNoInteractions(model, search);
+            verify(quota, times(3)).reserve("user:8");
+            var prompts = ArgumentCaptor.forClass(Prompt.class);
+            verify(model, times(3)).call(prompts.capture());
+            assertThat(prompts.getAllValues().get(1).getContents()).contains(q, "나 그날 쉬어도 돼?")
+                    .contains(first);
+            verifyNoInteractions(search);
             assertThat(service.history("user:8")).hasSize(6);
         } finally {
             SecurityContextHolder.clearContext();
@@ -384,20 +389,107 @@ class ChatServiceTest {
     }
 
     @Test
-    void resolvesSingleDatesWithoutMisreadingRangesOrInvalidDates() {
+    void usesNewDateInLeaveFollowUpInsteadOfRepeatingPreviouslyCheckedDate() {
+        var model = mock(ChatModel.class);
+        when(model.getOptions()).thenReturn(ToolCallingChatOptions.builder().build());
+        var search = mock(RegulationSearchService.class);
         var notices = mock(NoticeService.class);
-        var lookup = new DirectChatLookup(null, new NoticeTools(notices), null);
-        Map<String, Object> user = Map.of(LeaveTools.USER_ID, 8L);
-        LocalDate today = LocalDate.of(2026, 12, 22);
-        for (String q : List.of("12-23에 연차 왜 안돼?", "12월 23일 반차 가능해?", "12/23 휴가 제한 있어?",
-                "내일 연차 왜 안 돼?", "2026.12.23 연차 쓸 수 있어?")) {
-            assertThat(lookup.answer(q, user, today)).as(q).startsWith("2026-12-23");
+        var service = new ChatService(ChatClient.builder(model), quota, new RegulationAnswerCache(),
+                MessageWindowChatMemory.builder().build(), search, new LeaveTools(null), new NoticeTools(notices),
+                new DepartmentTools(null, null), new MeetingRoomTools(null));
+        LocalDate dec23 = LocalDate.of(2026, 12, 23);
+        LocalDate dec24 = LocalDate.of(2026, 12, 24);
+        when(notices.getNotices(dec23)).thenReturn(List.of());
+        when(notices.getNotices(dec24)).thenReturn(List.of(
+                new NoticeResponse(24L, dec24, "크리스마스 이브 휴무 안내", "", true, false)));
+        when(model.call(any(Prompt.class))).thenReturn(
+                route("LEAVE_DAY", "2026-12-23"), route("LEAVE_DAY", "2026-12-24"));
+        clearInvocations(model);
+        try {
+            SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
+                    new AuthUser(8L, Role.USER), null, List.of()));
+            String first = service.ask("user:8", "12월 23일에 연차 써도 될까?");
+            String followUp = service.ask("user:8", "그럼 24일은?");
+
+            assertThat(first).contains("휴가 신청을 제한하는 공지가 없습니다");
+            assertThat(followUp).contains("크리스마스 이브 휴무 안내", "신청이 제한됩니다");
+            verify(notices).getNotices(dec23);
+            verify(notices).getNotices(dec24);
+            var prompts = ArgumentCaptor.forClass(Prompt.class);
+            verify(model, times(2)).call(prompts.capture());
+            assertThat(prompts.getAllValues().get(1).getContents())
+                    .contains("12월 23일에 연차 써도 될까?", first, "그럼 24일은?");
+            verifyNoInteractions(search);
+        } finally {
+            SecurityContextHolder.clearContext();
         }
-        assertThat(lookup.answer("2월 30일 휴가 가능해?", user, today)).contains("유효한 날짜");
-        assertThat(lookup.answer("12-23~12-25 휴가 가능해?", user, today)).isNull();
-        assertThat(lookup.answer("12-23 연차랑 회의실 예약 가능해?", user, today)).isNull();
-        verify(notices, times(5)).getNotices(today.plusDays(1));
-        verifyNoMoreInteractions(notices);
+    }
+
+    @Test
+    void routesCommonLeaveAvailabilityPhrasingsToDateSpecificNotices() {
+        var model = mock(ChatModel.class);
+        when(model.getOptions()).thenReturn(ToolCallingChatOptions.builder().build());
+        var search = mock(RegulationSearchService.class);
+        var notices = mock(NoticeService.class);
+        var service = new ChatService(ChatClient.builder(model), quota, new RegulationAnswerCache(),
+                MessageWindowChatMemory.builder().build(), search, new LeaveTools(null), new NoticeTools(notices),
+                new DepartmentTools(null, null), new MeetingRoomTools(null));
+        LocalDate date = LocalDate.of(2026, 12, 24);
+        when(notices.getNotices(date)).thenReturn(List.of(
+                new NoticeResponse(24L, date, "종무식 안내", "", true, false)));
+        List<String> questions = List.of(
+                "24일에 연차 가능해?",
+                "12월 24일 연차 쓸 수 있어?",
+                "24일 하루 쉬어도 돼?",
+                "12월 24일에 휴가 내도 될까?",
+                "크리스마스 이브에 연차 써도 되나?");
+        when(model.call(any(Prompt.class))).thenReturn(route("LEAVE_DAY", "2026-12-24"),
+                route("LEAVE_DAY", "2026-12-24"), route("LEAVE_DAY", "2026-12-24"),
+                route("LEAVE_DAY", "2026-12-24"), route("LEAVE_DAY", "2026-12-24"));
+        clearInvocations(model);
+        try {
+            SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
+                    new AuthUser(8L, Role.USER), null, List.of()));
+            for (String question : questions) {
+                assertThat(service.ask("user:8", question)).as(question)
+                        .contains("종무식 안내", "신청이 제한됩니다");
+            }
+            verify(notices, times(questions.size())).getNotices(date);
+            var prompts = ArgumentCaptor.forClass(Prompt.class);
+            verify(model, times(questions.size())).call(prompts.capture());
+            for (int i = 0; i < questions.size(); i++) {
+                assertThat(prompts.getAllValues().get(i).getContents()).contains(questions.get(i));
+            }
+            verifyNoInteractions(search);
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
+    }
+
+    private ChatResponse route(String intent, String date) {
+        String json = "{\"intent\":\"%s\",\"date\":\"%s\"}".formatted(intent, date);
+        return new ChatResponse(List.of(new Generation(new AssistantMessage(json))));
+    }
+
+    @Test
+    void neverQueriesNoticesForUnresolvedDatesOrOtherTopics() {
+        var notices = mock(NoticeService.class);
+        var router = new LeaveQuestionRouter(null, new DirectChatLookup(null, new NoticeTools(notices), null));
+        for (String invalid : List.of("not json", "{\"intent\":\"CLARIFY\",\"date\":\"\"}",
+                "{\"intent\":\"LEAVE_DAY\",\"date\":\"2026-02-30\"}",
+                "{\"intent\":\"LEAVE_DAY\",\"date\":\"\"}",
+                "{\"intent\":\"LEAVE_DAY\",\"date\":\"2026-12-23~2026-12-25\"}")) {
+            assertThat(router.resolve(invalid, "그날은?")).contains("날짜");
+        }
+        String wrongDay = "{\"intent\":\"LEAVE_DAY\",\"date\":\"2026-12-24\"}";
+        assertThat(router.resolve(wrongDay, "12월 23일에 쉴까?")).contains("날짜");
+        assertThat(router.resolve(wrongDay, "12/23~12/24 휴가 가능해?")).contains("날짜");
+        assertThat(router.resolve(wrongDay, "12월 23일부터 24일까지 휴가 가능해?")).contains("날짜");
+        assertThat(router.resolve(wrongDay, "2025-12-24 연차 가능해?")).contains("날짜");
+        assertThat(router.resolve("{\"intent\":\"LEAVE_DAY\",\"date\":\"2026-12-23\"}",
+                "12월 23일부터 24일까지 연차 써도 돼?")).contains("날짜");
+        assertThat(router.resolve("{\"intent\":\"OTHER\",\"date\":\"\"}", "공지 알려줘")).isNull();
+        verifyNoInteractions(notices);
     }
 
     private RegulationSearchResponse passage(String text, double score) {

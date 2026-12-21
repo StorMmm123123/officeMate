@@ -68,8 +68,9 @@ class ChatQuotaStoreTest {
                 Observation.createNotStarted("chat", () -> chat, registry).start().stop();
             }
             usage.record(response(80));
+            usage.record(response(17)); // 별도 모델 호출도 합산한다.
         }
-        assertThat(used(key)).isEqualTo(92);
+        assertThat(used(key)).isEqualTo(109);
     }
 
     private ChatResponse response(int tokens) {
